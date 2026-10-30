@@ -1,0 +1,121 @@
+# Copyright (C) 2026 Gabor Temesi <info@tgabor.eu>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[Unit]
+Description=ACTS Time Service Daemon (V.22bis over SIP)
+Documentation=https://time.tgabor.eu
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/actsd --config /etc/actsd/actsd.conf
+Restart=on-failure
+RestartSec=10s
+
+# ---------------------------------------------------------------
+# Identity
+# Run as dedicated unprivileged user — not root.
+# The actsd user is created by 'make install'.
+# ---------------------------------------------------------------
+User=actsd
+Group=actsd
+
+# ---------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=actsd
+
+# ---------------------------------------------------------------
+# Filesystem access
+# ---------------------------------------------------------------
+# Mount /usr, /boot, /etc read-only
+ProtectSystem=strict
+
+# Allow writing only to the log directory
+ReadWritePaths=/var/log/actsd
+
+# Config is read-only — no writes needed
+ReadOnlyPaths=/etc/actsd
+
+# Private /tmp — not shared with other services
+PrivateTmp=true
+
+# Logs contain callers' phone numbers — not world-readable
+UMask=0027
+
+# ---------------------------------------------------------------
+# Privilege restrictions
+# ---------------------------------------------------------------
+# Prevent gaining new privileges via setuid/capabilities
+NoNewPrivileges=true
+
+# Drop all capabilities — actsd uses no privileged operations
+# (SIP 5060 and the RTP ports are above 1024, no raw sockets needed)
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# Prevent privilege escalation via SUID/SGID binaries
+RestrictSUIDSGID=true
+
+# ---------------------------------------------------------------
+# System call filtering
+# ---------------------------------------------------------------
+# Allow only the system calls needed for a normal network daemon.
+# Blocks: ptrace, mount, kexec, module loading, etc.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+# ---------------------------------------------------------------
+# Namespace and kernel restrictions
+# ---------------------------------------------------------------
+# Prevent creation of user/mount/pid/net namespaces
+RestrictNamespaces=true
+
+# Lock the execution personality (prevent ABI switching)
+LockPersonality=true
+
+# Prevent mapping memory as both writable and executable
+# (defeats most shellcode injection)
+MemoryDenyWriteExecute=true
+
+# Deny real-time scheduling (prevents DoS via priority inversion)
+RestrictRealtime=true
+
+# Prevent access to kernel address space (e.g. /proc/kcore)
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+
+# Protect clock from being adjusted
+ProtectClock=true
+
+# Protect control groups from modification
+ProtectControlGroups=true
+
+# Isolate hostname and machine-id (cosmetic hardening)
+ProtectHostname=true
+
+# Remove IPC objects on stop
+RemoveIPC=true
+
+# Private /dev — only exposes null, zero, random, urandom, tty
+PrivateDevices=true
+
+# ---------------------------------------------------------------
+# Network restrictions
+# Allow only IPv4/IPv6.  Blocks obscure address families
+# (Bluetooth, NFC, CAN, etc.) that actsd never uses.
+# ---------------------------------------------------------------
+RestrictAddressFamilies=AF_INET AF_INET6
+
+# actsd only talks to its PBX / provider.  It already rejects calls
+# from addresses outside 'allow'; to drop all other traffic before it
+# reaches the SIP stack, uncomment and set the PBX address(es):
+#IPAddressDeny=any
+#IPAddressAllow=192.168.1.100
+
+[Install]
+WantedBy=multi-user.target

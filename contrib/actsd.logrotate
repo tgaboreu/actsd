@@ -1,0 +1,16 @@
+# Copyright (C) 2026 Gabor Temesi <info@tgabor.eu>
+# SPDX-License-Identifier: GPL-3.0-or-later
+/var/log/actsd/registration /var/log/actsd/connections /var/log/actsd/messages {
+    weekly
+    rotate 12
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 actsd actsd
+    dateext
+    dateformat -%Y-%m-%d
+    postrotate
+        pidof actsd | xargs --no-run-if-empty kill -HUP 2>/dev/null || true
+    endscript
+}

@@ -1,0 +1,41 @@
+# actsd configuration file
+# /etc/actsd/actsd.conf
+#
+# actsd - Automated Computer Time Service (ACTS) Daemon
+# V.22bis 2400bps software modem over SIP / RTP
+#
+# All options can be overridden on the command line.
+# Run 'actsd --help' for details.
+#
+# ---------------------------------------------------------------
+
+# SIP PBX or provider to register with, host[:port]
+# (Asterisk, FreeSWITCH, a hosted PBX or a SIP trunk provider)
+registrar = pbx.example.com
+
+# SIP account — must match the endpoint configured on the PBX
+username = actsd
+password = changeme
+
+# Who may call in.  Default: only the registrar.
+#   allow = any                        accept calls from anywhere
+#   allow = 192.0.2.10, 198.51.100.0/24
+# Without a registrar, 'allow' is required (direct SIP peering).
+# allow =
+
+# Local SIP port (UDP) and RTP media port range (UDP)
+# Open both in the firewall for the PBX / provider address.
+# sip_port  = 5060
+# rtp_ports = 10000-10099
+
+# Local address for SIP and RTP.  Default: the address that routes
+# to the registrar (or the default route).  Set it on hosts with
+# several interfaces if the automatic choice is wrong.
+# local_ip = 192.0.2.5
+
+# Public address to advertise in SIP and SDP when actsd is behind
+# NAT and the PBX is outside (port-forward sip_port and rtp_ports).
+# public_ip = 203.0.113.5
+
+# Copyright (C) 2026 Gabor Temesi <info@tgabor.eu>
+# SPDX-License-Identifier: GPL-3.0-or-later
