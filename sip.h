@@ -26,6 +26,7 @@
 #define ACTS_SIPUA_H
 
 #include <stdint.h>
+#include <time.h>
 
 #define SIP_MAX_CALLS   64
 
@@ -77,6 +78,17 @@ int         sip_send_audio(sip_call_t *c, const int16_t *pcm, int n);
 
 /* Hang up locally; the call handle is invalid afterwards */
 void        sip_hangup(sip_call_t *c);
+
+/* Registration: 1 registered, 0 failed (being retried),
+   -1 not registering or no answer yet */
+int         sip_registration_state(void);
+
+/*
+ * During on_audio: the UTC time (CLOCK_REALTIME) of the first sample
+ * passed, i.e. the packet's arrival time from the kernel plus the
+ * sample's position in the packet.
+ */
+void        sip_rx_time(const sip_call_t *c, struct timespec *ts);
 
 void        sip_set_user(sip_call_t *c, void *user);
 void       *sip_get_user(const sip_call_t *c);

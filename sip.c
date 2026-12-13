@@ -85,6 +85,7 @@ struct sip_call {
     int                 tx_first;
     int                 rx_started;
     uint32_t            rx_ssrc, rx_next_ts;
+    struct timespec     rx_time;        /* see sip_rx_time() */
     void               *user;
 };
 
@@ -108,8 +109,12 @@ static struct {
     struct { uint32_t net, mask; } allow[MAX_ALLOW];
     int     allow_registrar;        /* allow list = the registrar's addresses */
     time_t  last_resolve;           /* last attempt to resolve them */
+    char    proxy[300];             /* sip:registrar:port */
     int     registered;             /* -1 unknown, 0 failed, 1 ok */
     int     reg_auth_tries;
+    int     reg_backoff;            /* seconds until the next retry */
+    time_t  reg_retry_at;           /* 0 = no retry scheduled */
+    int     shutting_down;
     int     shutdown_done;
 } S;
 
@@ -247,13 +252,29 @@ static void rtp_receive(sip_call_t *c)
 {
     uint8_t pkt[2048];
     struct sockaddr_in from;
-    socklen_t fl;
+    union { char buf[CMSG_SPACE(sizeof(struct timespec))]; struct cmsghdr align; } ctl;
 
     for (;;) {
-        fl = sizeof(from);
-        ssize_t n = recvfrom(c->rtp_fd, pkt, sizeof(pkt), 0, (struct sockaddr *)&from, &fl);
+        struct iovec iov = { pkt, sizeof(pkt) };
+        struct msghdr mh;
+        memset(&mh, 0, sizeof(mh));
+        mh.msg_name       = &from;
+        mh.msg_namelen    = sizeof(from);
+        mh.msg_iov        = &iov;
+        mh.msg_iovlen     = 1;
+        mh.msg_control    = ctl.buf;
+        mh.msg_controllen = sizeof(ctl.buf);
+        ssize_t n = recvmsg(c->rtp_fd, &mh, 0);
         if (n < 0) return;
         if (!c->used) return;
+
+        /* Arrival time from the kernel (SO_TIMESTAMPNS), else now */
+        struct timespec arrival;
+        struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
+        if (cm && cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_TIMESTAMPNS)
+            memcpy(&arrival, CMSG_DATA(cm), sizeof(arrival));
+        else
+            clock_gettime(CLOCK_REALTIME, &arrival);
 
         /* Only from the negotiated peer address, RTP version 2 */
         if (c->remote.sin_port == 0 || from.sin_addr.s_addr != c->remote.sin_addr.s_addr)
@@ -272,13 +293,18 @@ static void rtp_receive(sip_call_t *c)
         if (pkt[0] & 0x20) len -= pkt[n - 1];          /* padding */
         if (pt != c->pt || len <= 0 || off > n) continue;
 
-        /* Loss detection from the timestamp; late packets are dropped */
-        if (!c->rx_started || ssrc != c->rx_ssrc) {
+        /*
+         * Loss detection from the timestamp.  Late packets are dropped;
+         * a jump back of more than a second is a new timeline (some
+         * PBXs restart the timestamp but keep the SSRC), so follow it.
+         */
+        int32_t gap = (int32_t)(ts - c->rx_next_ts);
+        if (!c->rx_started || ssrc != c->rx_ssrc || gap < -8000) {
             c->rx_started = 1;
             c->rx_ssrc    = ssrc;
             c->rx_next_ts = ts;
+            gap           = 0;
         }
-        int32_t gap = (int32_t)(ts - c->rx_next_ts);
         if (gap < 0) continue;
         if (gap > 0 && gap <= 8000 && H.on_lost) H.on_lost(c, gap);
         c->rx_next_ts = ts + (uint32_t)len;
@@ -286,6 +312,9 @@ static void rtp_receive(sip_call_t *c)
         int16_t pcm[160];
         for (ssize_t i = 0; i < len; ) {
             int k = 0;
+            long ns = arrival.tv_nsec + (long)(i * (1000000000L / 8000));
+            c->rx_time.tv_sec  = arrival.tv_sec + ns / 1000000000L;
+            c->rx_time.tv_nsec = ns % 1000000000L;
             for (; k < 160 && i < len; k++, i++)
                 pcm[k] = c->pt == PT_PCMA ? alaw_to_linear(pkt[off + i])
                                           : ulaw_to_linear(pkt[off + i]);
@@ -356,7 +385,9 @@ static sip_call_t *new_call(void)
             a.sin_family = AF_INET;
             a.sin_port   = htons(port);
             if (fd >= 0 && bind(fd, (struct sockaddr *)&a, sizeof(a)) == 0) {
+                int one = 1;
                 fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+                setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &one, sizeof(one));
                 c->rtp_fd   = fd;
                 c->rtp_port = port;
                 su_wait_create(&c->wait, fd, SU_WAIT_IN);
@@ -500,7 +531,11 @@ static int authenticate(nua_handle_t *nh, sip_t const *sip)
                                   : sip->sip_proxy_authenticate) : NULL;
     char cred[256];
 
-    if (!au || !S.username[0]) return -1;
+    /*
+     * Without a registrar there is no proxy: the challenge comes from the
+     * called party itself, which is not who the credentials are for.
+     */
+    if (!au || !S.username[0] || !S.registrar_host[0]) return -1;
     char const *realm = msg_params_find(au->au_params, "realm=");
     snprintf(cred, sizeof(cred), "%s:%s:%s:%s", au->au_scheme,
              realm ? realm : "\"\"", S.username, S.password);
@@ -594,18 +629,31 @@ static void on_event(nua_event_t event, int status, char const *phrase,
 
     switch (event) {
         case nua_r_register:
+            if (S.shutting_down) break;         /* the unregister */
             if (status == 401 || status == 407) {
                 if (++S.reg_auth_tries <= 2 && authenticate(nh, sip) == 0)
                     break;
             }
             if (status == 200) {
                 S.reg_auth_tries = 0;
+                S.reg_backoff    = 0;
                 if (S.registered != 1)
                     slog("Registered with %s as %s", S.registrar_host, S.username);
                 S.registered = 1;
-            } else if (status >= 300 && S.registered != 0) {
-                slog("ERROR: registration with %s failed: %d %s",
-                     S.registrar_host, status, phrase);
+            } else if (status >= 300) {
+                /*
+                 * Sofia does not retry a failed registration or refresh:
+                 * without this, one failure (e.g. a PBX restart) would
+                 * leave us unreachable until restarted.
+                 */
+                S.reg_backoff  = S.reg_backoff ? S.reg_backoff * 2 : 10;
+                if (S.reg_backoff > 300) S.reg_backoff = 300;
+                S.reg_retry_at = time(NULL) + S.reg_backoff;
+                if (S.registered != 0)
+                    slog("ERROR: registration with %s failed: %d %s",
+                         S.registrar_host, status, phrase);
+                slog("Registration with %s: retry in %d s",
+                     S.registrar_host, S.reg_backoff);
                 S.registered = 0;
             }
             break;
@@ -726,6 +774,7 @@ int sip_init(const sip_config_t *cfg, const sip_handlers_t *h)
     else
         snprintf(url, sizeof(url), "sip:%s:%d;transport=udp", S.local_ip, cfg->port);
     snprintf(proxy, sizeof(proxy), "sip:%s:%d", S.registrar_host, S.registrar_port);
+    snprintf(S.proxy, sizeof(S.proxy), "%s", proxy);
 
     nua = nua_create(root, on_event, NULL,
                      NUTAG_URL(url),
@@ -756,6 +805,22 @@ int sip_init(const sip_config_t *cfg, const sip_handlers_t *h)
 void sip_poll(int timeout_ms)
 {
     su_root_step(root, timeout_ms);
+
+    if (reg_nh && S.reg_retry_at && time(NULL) >= S.reg_retry_at) {
+        S.reg_retry_at   = 0;
+        S.reg_auth_tries = 0;
+        nua_register(reg_nh, NUTAG_REGISTRAR(S.proxy), SIPTAG_EXPIRES_STR("300"), TAG_END());
+    }
+}
+
+int sip_registration_state(void)
+{
+    return reg_nh ? S.registered : -1;
+}
+
+void sip_rx_time(const sip_call_t *c, struct timespec *ts)
+{
+    *ts = c->rx_time;
 }
 
 sip_call_t *sip_dial(const char *target)
@@ -813,6 +878,8 @@ void *sip_get_user(const sip_call_t *c)      { return c->user; }
 void sip_shutdown(void)
 {
     if (!nua) return;
+    S.shutting_down = 1;
+    S.reg_retry_at  = 0;
     for (int i = 0; i < SIP_MAX_CALLS; i++)
         if (calls[i].used) sip_hangup(&calls[i]);
 
@@ -826,6 +893,7 @@ void sip_shutdown(void)
     nua_destroy(nua);
     nua = NULL;
     reg_nh = NULL;
+    S.reg_retry_at = 0;
     su_root_destroy(root);
     root = NULL;
     su_deinit();
