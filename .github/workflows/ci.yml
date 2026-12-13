@@ -61,7 +61,7 @@ jobs:
           sudo make -C actsd install-service > /dev/null
           printf '%s\n' "allow = 127.0.0.1" "local_ip = 127.0.0.1" "sip_port = 5370" |
               sudo tee /etc/actsd/actsd.conf > /dev/null
-          sudo systemctl start actsd
+          sudo systemctl start actsd || { sudo journalctl -u actsd --no-pager | tail -n 30; exit 1; }
           systemctl is-active actsd
           printf '%s\n' "mode = sip" "number = sip:time@127.0.0.1:5370" \
               "local_ip = 127.0.0.1" "sip_port = 5372" "dry_run = yes" > "$RUNNER_TEMP/actsc.conf"

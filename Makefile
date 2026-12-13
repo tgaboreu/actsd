@@ -254,6 +254,8 @@ install: $(TARGET) create-user
 	@echo "  Creating log directory..."
 	install -d -m 750 -o $(ACTSD_USER) -g $(ACTSD_GROUP) \
 	    $(DESTDIR)$(LOGDIR)
+	@# log files left by a run as another user (e.g. root) would stop the service
+	chown -R $(ACTSD_USER):$(ACTSD_GROUP) $(DESTDIR)$(LOGDIR)
 
 	@echo "  Creating config directory..."
 	install -d -m 755 $(DESTDIR)$(CONFDIR)
