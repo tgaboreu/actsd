@@ -64,7 +64,8 @@ jobs:
           sudo systemctl start actsd || { sudo journalctl -u actsd --no-pager | tail -n 30; exit 1; }
           systemctl is-active actsd
           printf '%s\n' "mode = sip" "number = sip:time@127.0.0.1:5370" \
-              "local_ip = 127.0.0.1" "sip_port = 5372" "dry_run = yes" > "$RUNNER_TEMP/actsc.conf"
+              "local_ip = 127.0.0.1" "sip_port = 5372" "dry_run = yes" "username = caller4711" \
+              > "$RUNNER_TEMP/actsc.conf"
           actsc/actsc -c "$RUNNER_TEMP/actsc.conf" | tail -n 3
           systemctl is-active actsd
           systemctl show -p StatusText -p WatchdogUSec actsd | tee "$RUNNER_TEMP/show"
@@ -72,4 +73,8 @@ jobs:
           grep -q "WatchdogUSec=1min" "$RUNNER_TEMP/show"
           sudo journalctl -u actsd --no-pager | grep "\[CONNECTION\]" | tail -n 3
           sudo journalctl -u actsd --no-pager | grep -q "calibrated"
+          # the caller ID is in the connections file, not in the journal
+          sudo grep -q "from=<caller4711>" /var/log/actsd/connections
+          if sudo journalctl -u actsd --no-pager | grep "caller4711"; then exit 1; fi
+          if sudo logrotate -d /etc/logrotate.d/actsd 2>&1 | grep -i "error"; then exit 1; fi
           sudo systemctl stop actsd

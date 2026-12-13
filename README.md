@@ -7,7 +7,7 @@ takes calls directly.
 
 **Service:** [time.tgabor.eu](https://time.tgabor.eu)  
 **Contact:** `info@tgabor.eu`  
-**Version:** 2.1.0
+**Version:** 2.2.0
 
 ---
 
@@ -339,9 +339,9 @@ actsd writes to four log destinations simultaneously:
 | Destination | Contents | Command |
 |-------------|----------|---------|
 | stdout | All events (standalone use) | — |
-| systemd journal | All events with `[CATEGORY]` prefix | `journalctl -fu actsd` |
+| systemd journal | All events with `[CATEGORY]` prefix, without caller IDs | `journalctl -fu actsd` |
 | `/var/log/actsd/registration` | SIP registration events | `tail -f /var/log/actsd/registration` |
-| `/var/log/actsd/connections` | Handshake and connection details | `tail -f /var/log/actsd/connections` |
+| `/var/log/actsd/connections` | Handshake and connection details, caller IDs | `tail -f /var/log/actsd/connections` |
 | `/var/log/actsd/messages` | TX/RX messages per call | `tail -f /var/log/actsd/messages` |
 
 All log file entries are timestamped in UTC:
@@ -349,12 +349,12 @@ All log file entries are timestamped in UTC:
 ```
 /var/log/actsd/registration
 ────────────────────────────────────────────────────────────
-[2026-10-25 07:55:00 UTC] actsd 2.1.0 starting: registrar=pbx.example.com username=actsd
+[2026-10-25 07:55:00 UTC] actsd 2.2.0 starting: registrar=pbx.example.com username=actsd
 [2026-10-25 07:55:00 UTC] Registered with pbx.example.com as actsd
 
 /var/log/actsd/connections
 ────────────────────────────────────────────────────────────
-[2026-10-25 07:56:42 UTC] Incoming call: from=John Doe <+36201234567>
+[2026-10-25 07:56:42 UTC] #1 incoming call: from=John Doe <+36201234567> via 192.0.2.10
 [2026-10-25 07:56:42 UTC] Call answered: starting V.22bis handshake timeout=45s
 [2026-10-25 07:56:43 UTC] Carrier up: event=#1 elapsed=1s state=HANDSHAKE
 [2026-10-25 07:56:44 UTC] V.22bis training succeeded: 2400 bps after 2s
@@ -363,14 +363,30 @@ All log file entries are timestamped in UTC:
 
 /var/log/actsd/messages
 ────────────────────────────────────────────────────────────
-[2026-10-25 07:56:42 UTC] --- BEGIN CALL from John Doe <+36201234567> ---
+[2026-10-25 07:56:42 UTC] #1 --- BEGIN CALL ---
 [2026-10-25 07:56:52 UTC] TX: 61338 26-10-25 07:56:53 00 0 +.0 050.0 UTC(ACTS) *
 [2026-10-25 07:56:53 UTC] TX: 61338 26-10-25 07:56:54 00 0 +.0 050.0 UTC(ACTS) *
 [2026-10-25 07:57:05 UTC] --- END CALL (remote hangup, duration=23s) ---
 ```
 
-Logs are rotated weekly, compressed, and kept for 12 weeks
+Logs are rotated weekly, compressed, and deleted after 12 weeks
 (`/etc/logrotate.d/actsd`).  actsd reopens its log files on SIGHUP.
+
+### Personal data
+
+Caller IDs (display name and number) and the address a call came from
+are personal data.  actsd writes them only to
+`/var/log/actsd/connections`, including refused calls; stdout, syslog
+and so the journal name a call by its number (`#1`), which the
+connections file resolves.  Their retention is therefore the 12 weeks
+of `/etc/logrotate.d/actsd` and does not depend on the journal's.  If
+you back up `/var/log`, keep those backups no longer, or leave
+`/var/log/actsd` out.  To find a caller's entries (an access or erasure
+request):
+
+```
+sudo zgrep -h '+36201234567' /var/log/actsd/connections*
+```
 
 Under systemd, `systemctl status actsd` shows the registration and
 call counts, and the unit's watchdog restarts actsd if its main loop

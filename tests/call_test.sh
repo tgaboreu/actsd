@@ -72,6 +72,7 @@ start_actsd() {
 
 stop_actsd() {
     [ -n "$DPID" ] && kill "$DPID" 2>/dev/null && wait "$DPID" 2>/dev/null
+    [ -n "$DPID" ] && cat "$W/actsd.log" >> "$W/actsd.all"     # earlier runs
     DPID=
 }
 
@@ -114,7 +115,7 @@ expect_rejected() {
 
 # 1. Direct call with echo: calibrated ('#'), the correction is ~0
 start_actsd "allow = 127.0.0.1"
-call direct 5372
+call direct 5372 "username = caller4711"
 expect_sync direct -5 5 "calibrated call: V.22bis link, '#' markers, correction near 0"
 grep -q "marker='#'" "$W/direct.log" && ok "actsc used calibrated markers" \
     || fail "actsc used calibrated markers"
@@ -138,7 +139,7 @@ expect_sync para2 -5 5 "two calls at once: second"
 start_actsd "allow = 127.0.0.1" "max_calls = 1"
 call busy1 5378 & P1=$!
 sleep 2
-call busy2 5380
+call busy2 5380 "username = busy4711"
 wait $P1
 expect_rejected busy2 486 "max_calls = 1: second caller gets 486 Busy"
 
@@ -146,6 +147,23 @@ expect_rejected busy2 486 "max_calls = 1: second caller gets 486 Busy"
 start_actsd "allow = 192.0.2.1"
 call denied 5372
 expect_rejected denied 403 "caller outside 'allow' gets 403"
+
+# Caller IDs and addresses: in the connections file, not on stdout
+# (the journal); the other logs name the call by number
+CONN=/var/log/actsd/connections
+if grep -q "incoming call: from=<caller4711> via 127.0.0.1" $CONN &&
+   grep -q "Rejected call from <busy4711> via 127.0.0.1: 486" $CONN &&
+   grep -q "Rejected call from 127.0.0.1: 403 unauthorised source" $CONN; then
+    ok "connections file has the callers, refused ones too"
+else
+    fail "connections file has the callers"; tail -n 20 $CONN
+fi
+cat "$W/actsd.all" "$W/actsd.log" > "$W/stdout"
+if ! grep -q "4711\|via 127.0.0.1" "$W/stdout" && grep -q "#1 === Incoming call (" "$W/stdout"; then
+    ok "stdout names calls by number, without caller IDs"
+else
+    fail "stdout without caller IDs"; grep -n "4711\|via 127\|Incoming" "$W/stdout"
+fi
 
 # 5. Registration: a failed refresh is retried until the registrar is back
 echo 200 > "$W/registrar"

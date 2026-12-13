@@ -549,7 +549,7 @@ static int authenticate(nua_handle_t *nh, sip_t const *sip)
 static void on_invite(nua_handle_t *nh, sip_call_t *c, sip_t const *sip)
 {
     struct in_addr src;
-    char src_txt[64] = "?", caller[128] = "unknown";
+    char src_txt[64] = "?", caller[192];
 
     if (c) {
         /* re-INVITE in an existing call */
@@ -580,22 +580,26 @@ static void on_invite(nua_handle_t *nh, sip_call_t *c, sip_t const *sip)
         static time_t last;
         if (time(NULL) != last) {
             last = time(NULL);
-            slog("Rejected call from unauthorised source %s", src_txt);
+            slog("Rejected a call from an unauthorised source (403)");
+            if (H.on_rejected) H.on_rejected(src_txt, 403, "unauthorised source");
         }
         nua_respond(nh, SIP_403_FORBIDDEN, TAG_END());
         return;
     }
 
+    /* Caller ID and the address the INVITE came from (the PBX, or the
+       caller itself for direct calls) */
+    char name[48] = "", user[48] = "";
     if (sip && sip->sip_from) {
-        char name[48] = "", user[48] = "";
         clean_copy(name, sizeof(name), sip->sip_from->a_display);
         clean_copy(user, sizeof(user), sip->sip_from->a_url->url_user);
-        snprintf(caller, sizeof(caller), "%s%s<%s>", name, name[0] ? " " : "",
-                 user[0] ? user : "anonymous");
     }
+    snprintf(caller, sizeof(caller), "%s%s<%s> via %s", name, name[0] ? " " : "",
+             user[0] ? user : "anonymous", src_txt);
 
     c = new_call();
     if (!c) {
+        if (H.on_rejected) H.on_rejected(caller, 503, "no free call slot or RTP port");
         nua_respond(nh, SIP_503_SERVICE_UNAVAILABLE, TAG_END());
         return;
     }
@@ -604,7 +608,8 @@ static void on_invite(nua_handle_t *nh, sip_call_t *c, sip_t const *sip)
 
     /* An INVITE without SDP is a late offer: we offer in the 200 OK */
     if (has_sdp(sip) && parse_sdp(c, sip) < 0) {
-        slog("Rejected call from %s: no G.711 audio offered", caller);
+        slog("Rejected a call: no G.711 audio offered (488)");
+        if (H.on_rejected) H.on_rejected(caller, 488, "no G.711 audio offered");
         free_call(c);
         nua_respond(nh, SIP_488_NOT_ACCEPTABLE, TAG_END());
         return;
@@ -612,6 +617,7 @@ static void on_invite(nua_handle_t *nh, sip_call_t *c, sip_t const *sip)
 
     int status = H.on_incoming ? H.on_incoming(c, caller) : 486;
     if (status) {
+        if (H.on_rejected) H.on_rejected(caller, status, sip_status_phrase(status));
         free_call(c);
         nua_respond(nh, status, sip_status_phrase(status), TAG_END());
         return;

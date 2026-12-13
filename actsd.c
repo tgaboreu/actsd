@@ -16,6 +16,12 @@
  *       /var/log/actsd/connections   - Handshake and connection details
  *       /var/log/actsd/messages      - TX/RX messages per call
  *
+ *   - Caller IDs and caller addresses are personal data: they are
+ *     written only to the connections file (kept 12 weeks by
+ *     contrib/actsd.logrotate), never to stdout or syslog, which end up
+ *     in the journal with its own retention.  The other logs name a
+ *     call by its number (#id), which the connections file resolves.
+ *
  * Calls (up to max_calls at once) each go through:
  *
  *   HANDSHAKE -> SETTLING -> CONNECTED -> DRAINING -> SILENCE -> HANGUP
@@ -79,7 +85,7 @@
 /* ------------------------------------------------------------------ */
 /*  Version                                                             */
 /* ------------------------------------------------------------------ */
-#define ACTSD_VERSION           "2.1.0"
+#define ACTSD_VERSION           "2.2.0"
 
 /* ------------------------------------------------------------------ */
 /*  Configuration defaults                                              */
@@ -282,6 +288,7 @@ static volatile sig_atomic_t g_stop_flag = 0;
 /*  LOG_REG()     - SIP registration: file + syslog                   */
 /*  LOG_CONN()    - connection / handshake: file + syslog              */
 /*  LOG_MSG()     - TX/RX messages: file + syslog                      */
+/*  LOG_CALLER()  - caller ID / address: the connections file only     */
 /* ------------------------------------------------------------------ */
 
 #define LOG(fmt, ...) \
@@ -297,34 +304,40 @@ do { \
 
 #define CLOG(c, fmt, ...)   LOG("#%u " fmt, (c)->id, ##__VA_ARGS__)
 
-/* Write to a dedicated log file with timestamp, and to syslog */
+/* Write a line with timestamp to a dedicated log file */
+static void log_line(FILE *f, const char *msg)
+{
+    char    ts[32];
+    time_t  now = time(NULL);
+    struct tm tm;
+
+    if (!f) return;
+    gmtime_r(&now, &tm);
+    strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S UTC", &tm);
+    fprintf(f, "[%s] %s\n", ts, msg);
+    fflush(f);
+}
+
+/* Write to a dedicated log file, and to syslog unless prio < 0 */
 static void log_write(FILE *f, int prio,
                       const char *category, const char *fmt, ...)
 {
     va_list ap;
     char    msg[1024];
-    char    ts[32];
-    time_t  now = time(NULL);
-    struct tm tm;
-
-    gmtime_r(&now, &tm);
-    strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S UTC", &tm);
 
     va_start(ap, fmt);
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
 
-    if (f) {
-        fprintf(f, "[%s] %s\n", ts, msg);
-        fflush(f);
-    }
-
-    syslog(prio, "[%s] %s", category, msg);
+    log_line(f, msg);
+    if (prio >= 0)
+        syslog(prio, "[%s] %s", category, msg);
 }
 
 #define LOG_REG(prio, ...)  log_write(log_f_reg,  prio, "REGISTRATION", __VA_ARGS__)
 #define LOG_CONN(prio, ...) log_write(log_f_conn, prio, "CONNECTION",   __VA_ARGS__)
 #define LOG_MSG(prio, ...)  log_write(log_f_msg,  prio, "MESSAGE",      __VA_ARGS__)
+#define LOG_CALLER(...)     log_write(log_f_conn, -1,   "CONNECTION",   __VA_ARGS__)
 
 /* ------------------------------------------------------------------ */
 /*  Log file management                                                 */
@@ -1347,16 +1360,14 @@ static int on_sip_incoming(sip_call_t *s, const char *caller)
         for (int i = 0; i < MAX_CALLS_LIMIT && !c; i++)
             if (!calls[i].used) c = &calls[i];
     if (!c) {
-        LOG("Busy (%d calls) - rejecting call from %s", g.ncalls, caller);
-        LOG_CONN(LOG_WARNING, "Rejected incoming call from %s: busy, %d calls",
-                 caller, g.ncalls);
-        return 486;
+        LOG("Busy (%d calls) - rejecting a call", g.ncalls);
+        return 486;                     /* logged by on_sip_rejected */
     }
 
     memset(c, 0, sizeof(*c));
     c->modem = v22bis_init(NULL, 2400, 0, 0, modem_get_bit, c, modem_put_bit, c);
     if (!c->modem) {
-        LOG("ERROR: v22bis_init failed - call from %s rejected", caller);
+        LOG("ERROR: v22bis_init failed - call rejected");
         return 500;
     }
 
@@ -1374,10 +1385,16 @@ static int on_sip_incoming(sip_call_t *s, const char *caller)
         clock_gettime(CLOCK_MONOTONIC, &g.next_tx);
     g.calls_served++;
 
-    CLOG(c, "=== Incoming call from %s (%d active) ===", caller, g.ncalls);
-    LOG_CONN(LOG_NOTICE, "#%u incoming call: from=%s", c->id, caller);
-    LOG_MSG(LOG_NOTICE, "#%u --- BEGIN CALL from %s ---", c->id, caller);
+    CLOG(c, "=== Incoming call (%d active) ===", g.ncalls);
+    LOG_CALLER("#%u incoming call: from=%s", c->id, caller);
+    LOG_MSG(LOG_NOTICE, "#%u --- BEGIN CALL ---", c->id);
     return 0;
+}
+
+/* A refused call: who it was goes to the connections file only */
+static void on_sip_rejected(const char *caller, int status, const char *why)
+{
+    LOG_CALLER("Rejected call from %s: %d %s", caller, status, why);
 }
 
 static void on_sip_audio(sip_call_t *s, const int16_t *pcm, int n)
@@ -1543,7 +1560,8 @@ int main(int argc, char *argv[])
     };
     sip_handlers_t sh = {
         .on_incoming = on_sip_incoming, .on_audio = on_sip_audio,
-        .on_lost = on_sip_lost, .on_ended = on_sip_ended, .log = on_sip_log,
+        .on_lost = on_sip_lost, .on_ended = on_sip_ended,
+        .on_rejected = on_sip_rejected, .log = on_sip_log,
     };
     if (sip_init(&sc, &sh) < 0) {
         logs_close();

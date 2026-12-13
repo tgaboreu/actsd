@@ -60,7 +60,11 @@ typedef struct {
     void (*on_lost)(sip_call_t *c, int samples);
     /* The far end hung up or the call failed (not called for sip_hangup) */
     void (*on_ended)(sip_call_t *c, const char *why);
-    /* Diagnostic messages */
+    /* A call was refused before on_incoming, or by it: who called
+       (caller ID, or the source address for 403), the SIP status and
+       why.  The application decides where this personal data goes. */
+    void (*on_rejected)(const char *caller, int status, const char *why);
+    /* Diagnostic messages; never contain caller IDs or source addresses */
     void (*log)(const char *msg);
 } sip_handlers_t;
 
