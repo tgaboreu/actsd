@@ -1,0 +1,56 @@
+# Copyright (C) 2026 Gabor Temesi <info@tgabor.eu>
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: actsd
+          persist-credentials: false
+
+      # The sibling repositories at the same branch if it exists, else main
+      - name: Check out actsc and utbd
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          for repo in actsc utbd; do
+            git clone -q --depth 1 --branch "$branch" "https://github.com/tgaboreu/$repo.git" "$repo" 2>/dev/null ||
+              git clone -q --depth 1 "https://github.com/tgaboreu/$repo.git" "$repo"
+            echo "$repo: $(git -C "$repo" rev-parse --abbrev-ref HEAD) $(git -C "$repo" rev-parse --short HEAD)"
+          done
+
+      - name: sip.c and sip.h are identical in actsd, actsc and utbd
+        run: |
+          for f in sip.c sip.h; do
+            cmp actsd/$f actsc/$f && cmp actsd/$f utbd/$f
+          done
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends pkg-config libspandsp-dev libsofia-sip-ua-dev
+
+      - name: Build actsd and actsc (warnings are errors)
+        run: |
+          make -C actsd CC="gcc -Werror"
+          make -C actsc CC="gcc -Werror"
+
+      - name: Lint shell scripts
+        run: shellcheck -S warning actsd/tests/*.sh
+
+      - name: End-to-end call tests
+        run: |
+          sudo install -d -o "$USER" /var/log/actsd /var/log/actsc
+          CALL_TEST_HOSTS=1 make -C actsd check ACTSC=../actsc/actsc

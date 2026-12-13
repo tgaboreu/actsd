@@ -138,7 +138,7 @@ LDFLAGS  = $(SOFIA_LIBS) \
 # ---------------------------------------------------------------
 # Phony targets
 # ---------------------------------------------------------------
-.PHONY: all clean install install-service uninstall check-deps \
+.PHONY: all check clean install install-service uninstall check-deps \
         create-user hardening-check
 
 # ---------------------------------------------------------------
@@ -348,6 +348,16 @@ uninstall:
 	@echo "  Service user/group:"
 	@echo "    userdel  $(ACTSD_USER)"
 	@echo "    groupdel $(ACTSD_GROUP)"
+
+# ---------------------------------------------------------------
+# Tests: an end-to-end call between actsd and actsc on loopback.
+# Needs an actsc/actsd binary (ACTSC = path) and write access
+# to /var/log/actsd and /var/log/actsc; see tests/call_test.sh.
+# ---------------------------------------------------------------
+ACTSC ?= ../actsc/actsc
+
+check: $(TARGET)
+	tests/call_test.sh ./$(TARGET) $(ACTSC)
 
 # ---------------------------------------------------------------
 # Clean build artefacts
