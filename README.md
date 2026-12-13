@@ -108,6 +108,20 @@ make PKG_CONFIG_PATH=/opt/sofia-sip/lib/pkgconfig
 `sip.c` / `sip.h` hold the SIP user agent and RTP code.  They are
 shared with actsc and utbd, and identical in all three projects.
 
+### Testing
+
+```bash
+sudo install -d -o "$USER" /var/log/actsd /var/log/actsc
+make check ACTSC=../actsc/actsc
+```
+
+`tests/call_test.sh` runs an end-to-end call between actsd and actsc
+on loopback: a V.22bis link, on-time markers and the clock correction
+(actsc runs with `--dry-run`), and the `allow` list.  It needs the
+other program's binary (ACTSC) and write access to both log directories.
+The GitHub Actions workflow runs it on every push and pull request; it
+also checks that `sip.c` / `sip.h` are identical in all three projects.
+
 ---
 
 ## Installation
@@ -263,7 +277,9 @@ the endpoint.
 ## Security
 
 - Calls are accepted only from `allow` (by default, the registrar's
-  address); others get `403 Forbidden`.  Only G.711 audio is accepted.
+  addresses); others get `403 Forbidden`.  If the registrar's name does
+  not resolve at startup, calls are refused and the lookup is retried
+  every 10 seconds.  Only G.711 audio is accepted.
 - RTP is accepted only from the address negotiated in SDP.
 - Caller ID is reduced to printable ASCII of bounded length before
   it is logged.

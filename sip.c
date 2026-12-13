@@ -106,6 +106,8 @@ static struct {
     int     allow_any;
     int     nallow;
     struct { uint32_t net, mask; } allow[MAX_ALLOW];
+    int     allow_registrar;        /* allow list = the registrar's addresses */
+    time_t  last_resolve;           /* last attempt to resolve them */
     int     registered;             /* -1 unknown, 0 failed, 1 ok */
     int     reg_auth_tries;
     int     shutdown_done;
@@ -172,6 +174,36 @@ static int source_allowed(struct in_addr a)
     for (int i = 0; i < S.nallow; i++)
         if ((ip & S.allow[i].mask) == S.allow[i].net) return 1;
     return 0;
+}
+
+/*
+ * Allow calls from every IPv4 address of the registrar (providers often
+ * have several).  Returns the number of addresses added.
+ */
+static int allow_registrar_addresses(void)
+{
+    struct addrinfo hints, *res, *ai;
+    int added = 0;
+
+    S.last_resolve = time(NULL);
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family   = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    if (getaddrinfo(S.registrar_host, NULL, &hints, &res) != 0) return 0;
+
+    for (ai = res; ai && S.nallow < MAX_ALLOW; ai = ai->ai_next) {
+        uint32_t ip = ntohl(((struct sockaddr_in *)ai->ai_addr)->sin_addr.s_addr);
+        int dup = 0;
+        for (int i = 0; i < S.nallow; i++)
+            if (S.allow[i].net == ip && S.allow[i].mask == 0xffffffffu) dup = 1;
+        if (dup) continue;
+        S.allow[S.nallow].net  = ip;
+        S.allow[S.nallow].mask = 0xffffffffu;
+        S.nallow++;
+        added++;
+    }
+    freeaddrinfo(res);
+    return added;
 }
 
 static void parse_allow(const char *list)
@@ -494,7 +526,22 @@ static void on_invite(nua_handle_t *nh, sip_call_t *c, sip_t const *sip)
         return;
     }
 
-    if (request_source(&src, src_txt, sizeof(src_txt)) < 0 || !source_allowed(src)) {
+    int have_src = request_source(&src, src_txt, sizeof(src_txt)) == 0;
+
+    /*
+     * The registrar did not resolve at startup (e.g. DNS not ready at
+     * boot): try again, at most every 10 seconds.  The lookup blocks the
+     * event loop, but in this state no call can be active.
+     */
+    if (have_src && !source_allowed(src) && S.allow_registrar && S.nallow == 0 &&
+        time(NULL) - S.last_resolve >= 10) {
+        int n = allow_registrar_addresses();
+        if (n > 0)
+            slog("Registrar %s resolved (%d address%s) - accepting its calls",
+                 S.registrar_host, n, n == 1 ? "" : "es");
+    }
+
+    if (!have_src || !source_allowed(src)) {
         static time_t last;
         if (time(NULL) != last) {
             last = time(NULL);
@@ -648,14 +695,10 @@ int sip_init(const sip_config_t *cfg, const sip_handlers_t *h)
 
     parse_allow(cfg->allow);
     if (!S.allow_any && S.nallow == 0 && S.registrar_host[0]) {
-        struct in_addr a;
-        if (resolve_ipv4(S.registrar_host, &a) == 0) {
-            S.allow[0].net  = ntohl(a.s_addr);
-            S.allow[0].mask = 0xffffffffu;
-            S.nallow = 1;
-        } else {
-            slog("WARN: cannot resolve registrar %s", S.registrar_host);
-        }
+        S.allow_registrar = 1;
+        if (allow_registrar_addresses() == 0)
+            slog("WARN: cannot resolve registrar %s - calls are refused "
+                 "until it resolves", S.registrar_host);
     }
 
     su_init();
