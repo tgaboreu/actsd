@@ -31,9 +31,9 @@ jobs:
             echo "$repo: $(git -C "$repo" rev-parse --abbrev-ref HEAD) $(git -C "$repo" rev-parse --short HEAD)"
           done
 
-      - name: sip.c and sip.h are identical in actsd, actsc and utbd
+      - name: Shared files are identical in actsd, actsc and utbd
         run: |
-          for f in sip.c sip.h; do
+          for f in sip.c sip.h sdnotify.h tests/sipsim.py; do
             cmp actsd/$f actsc/$f && cmp actsd/$f utbd/$f
           done
 
@@ -54,3 +54,22 @@ jobs:
         run: |
           sudo install -d -o "$USER" /var/log/actsd /var/log/actsc
           CALL_TEST_HOSTS=1 make -C actsd check ACTSC=../actsc/actsc
+
+      # The installed unit: hardening, Type=notify + watchdog, status, syslog
+      - name: Installed systemd service
+        run: |
+          sudo make -C actsd install-service > /dev/null
+          printf '%s\n' "allow = 127.0.0.1" "local_ip = 127.0.0.1" "sip_port = 5370" |
+              sudo tee /etc/actsd/actsd.conf > /dev/null
+          sudo systemctl start actsd
+          systemctl is-active actsd
+          printf '%s\n' "mode = sip" "number = sip:time@127.0.0.1:5370" \
+              "local_ip = 127.0.0.1" "sip_port = 5372" "dry_run = yes" > "$RUNNER_TEMP/actsc.conf"
+          actsc/actsc -c "$RUNNER_TEMP/actsc.conf" | tail -n 3
+          systemctl is-active actsd
+          systemctl show -p StatusText -p WatchdogUSec actsd | tee "$RUNNER_TEMP/show"
+          grep -q "1 served" "$RUNNER_TEMP/show"
+          grep -q "WatchdogUSec=1min" "$RUNNER_TEMP/show"
+          sudo journalctl -u actsd --no-pager | grep "\[CONNECTION\]" | tail -n 3
+          sudo journalctl -u actsd --no-pager | grep -q "calibrated"
+          sudo systemctl stop actsd

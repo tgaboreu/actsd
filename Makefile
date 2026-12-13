@@ -149,7 +149,7 @@ all: check-deps $(TARGET)
 # ---------------------------------------------------------------
 # Compile
 # ---------------------------------------------------------------
-$(TARGET): actsd.c sip.c sip.h
+$(TARGET): actsd.c sip.c sip.h sdnotify.h
 	$(CC) $(CFLAGS) -o $@ actsd.c sip.c $(LDFLAGS)
 	@echo ""
 	@echo "Build successful: $(TARGET)"

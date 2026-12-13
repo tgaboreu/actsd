@@ -7,7 +7,7 @@ takes calls directly.
 
 **Service:** [time.tgabor.eu](https://time.tgabor.eu)  
 **Contact:** `info@tgabor.eu`  
-**Version:** 2.0.1
+**Version:** 2.1.0
 
 ---
 
@@ -25,8 +25,17 @@ Physical modem ─── PSTN/VoIP ─── SIP PBX / provider ─── SIP + 
 actsd registers with a SIP PBX or provider as a SIP user, answers
 incoming calls, performs a V.22bis 2400bps handshake via spandsp
 over G.711 (A-law or µ-law) RTP, and transmits NIST-format UTC time
-messages once per second.  The on-time marker `*` is released 50ms
-(the advertised msADV) before the second it marks.
+messages once per second.  Up to `max_calls` callers (4 by default)
+are served at once; each call has its own modem.
+
+The on-time marker leaves exactly msADV before the second it marks:
+the modem runs sample by sample and holds the line idle until then,
+to one V.22bis symbol (1.7 ms).  msADV starts at 50 ms.  A caller
+that echoes the marker back (actsc does) gets a calibrated advance:
+actsd measures the round trip, sets msADV to half of it and, once
+three round trips agree, sends `#` instead of `*` as the marker, as
+the NIST service does.  Over loopback the calibrated result is within
+about 1 ms; uncalibrated it is off by the path delay.
 
 A call ends when the caller drops its carrier, when the line
 carries noise or call-progress tones instead of a modem signal
@@ -57,8 +66,9 @@ as gaps so it keeps its timing.
 | DST | `00` = standard time, `50` = DST in effect (European rules) |
 | LS | Leap second flag: `0` = none, `1` = add, `2` = drop |
 | DUT1 | UT1 − UTC in 0.1s steps |
-| msADV | On-time marker advance (ms) |
+| msADV | On-time marker advance (ms): 50.0, or half the measured round trip |
 | `*` | On-time marker — time is valid at the moment of receipt |
+| `#` | On-time marker, advance calibrated from the caller's echo |
 
 ### Commands (sent from the remote terminal)
 
@@ -66,6 +76,7 @@ as gaps so it keeps its timing.
 |-----------|--------|
 | `?` | Display help menu |
 | `%` | Disconnect at next on-time marker |
+| `*` or `#` | Echo of the on-time marker: calibrates msADV |
 
 Maximum connection time: 40 seconds.
 
@@ -171,7 +182,7 @@ password  = changeme
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `registrar` | — | SIP PBX or provider to register with, `host[:port]` |
+| `registrar` | — | SIP PBX or provider to register with, `host[:port]`; a failed registration is retried (10 s, doubling to 5 min) |
 | `username` | — | SIP user (required with a registrar) |
 | `password` | — | SIP password (digest authentication) |
 | `allow` | the registrar | Who may call in: `any`, or a comma-separated list of IPv4 addresses / CIDR networks |
@@ -179,6 +190,8 @@ password  = changeme
 | `rtp_ports` | 10000-10099 | RTP media port range (UDP) |
 | `local_ip` | automatic | Local address for SIP and RTP (default: the one that routes to the registrar) |
 | `public_ip` | — | Address advertised in SIP and SDP behind NAT |
+| `max_calls` | 4 | Calls served at the same time (1–16) |
+| `dut1` | 0 | UT1 − UTC in tenths of a second (−9..9), from IERS Bulletin A |
 
 Either `registrar` or `allow` must be set.  Unknown keys produce a
 warning; settings from actsd 1.x stop it with an error (see
@@ -283,8 +296,10 @@ the endpoint.
 - RTP is accepted only from the address negotiated in SDP.
 - Caller ID is reduced to printable ASCII of bounded length before
   it is logged.
-- One call at a time (others get `486 Busy Here`), each capped by a
-  watchdog; the only caller input acted upon is `?` and `%`.
+- At most `max_calls` calls (others get `486 Busy Here`), each capped
+  by a watchdog; the only caller input acted upon is `?`, `%` and the
+  echoed marker.  What a caller sends is logged once per second, not
+  per character.
 - The systemd unit runs actsd as an unprivileged user with no
   capabilities, a system-call filter and a read-only file system.
   `IPAddressAllow=` in the unit can restrict traffic to the PBX.
@@ -334,7 +349,7 @@ All log file entries are timestamped in UTC:
 ```
 /var/log/actsd/registration
 ────────────────────────────────────────────────────────────
-[2026-10-25 07:55:00 UTC] actsd 2.0.1 starting: registrar=pbx.example.com username=actsd
+[2026-10-25 07:55:00 UTC] actsd 2.1.0 starting: registrar=pbx.example.com username=actsd
 [2026-10-25 07:55:00 UTC] Registered with pbx.example.com as actsd
 
 /var/log/actsd/connections
@@ -356,6 +371,10 @@ All log file entries are timestamped in UTC:
 
 Logs are rotated weekly, compressed, and kept for 12 weeks
 (`/etc/logrotate.d/actsd`).  actsd reopens its log files on SIGHUP.
+
+Under systemd, `systemctl status actsd` shows the registration and
+call counts, and the unit's watchdog restarts actsd if its main loop
+ever stops.  Once an hour actsd logs the same status line.
 
 ---
 

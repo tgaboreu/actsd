@@ -8,7 +8,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+# The main loop pings the watchdog; a hung daemon is restarted
+WatchdogSec=60s
 ExecStart=/usr/local/sbin/actsd --config /etc/actsd/actsd.conf
 Restart=on-failure
 RestartSec=10s
@@ -106,10 +109,11 @@ PrivateDevices=true
 
 # ---------------------------------------------------------------
 # Network restrictions
-# Allow only IPv4/IPv6.  Blocks obscure address families
-# (Bluetooth, NFC, CAN, etc.) that actsd never uses.
+# IPv4/IPv6, and Unix sockets for syslog (/dev/log) and the systemd
+# notifications.  Blocks obscure address families (Bluetooth, NFC,
+# CAN, etc.) that actsd never uses.
 # ---------------------------------------------------------------
-RestrictAddressFamilies=AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 
 # actsd only talks to its PBX / provider.  It already rejects calls
 # from addresses outside 'allow'; to drop all other traffic before it
