@@ -7,7 +7,7 @@ takes calls directly.
 
 **Service:** [time.tgabor.eu](https://time.tgabor.eu)  
 **Contact:** `info@tgabor.eu`  
-**Version:** 2.0.0
+**Version:** 2.0.1
 
 ---
 
@@ -334,7 +334,7 @@ All log file entries are timestamped in UTC:
 ```
 /var/log/actsd/registration
 ────────────────────────────────────────────────────────────
-[2026-10-25 07:55:00 UTC] actsd 2.0.0 starting: registrar=pbx.example.com username=actsd
+[2026-10-25 07:55:00 UTC] actsd 2.0.1 starting: registrar=pbx.example.com username=actsd
 [2026-10-25 07:55:00 UTC] Registered with pbx.example.com as actsd
 
 /var/log/actsd/connections
