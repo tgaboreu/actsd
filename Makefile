@@ -360,6 +360,7 @@ ACTSC ?= ../actsc/actsc
 
 check: $(TARGET)
 	tests/call_test.sh ./$(TARGET) $(ACTSC)
+	tests/boot_test.sh ./$(TARGET)
 
 # ---------------------------------------------------------------
 # Clean build artefacts

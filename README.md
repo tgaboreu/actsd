@@ -7,7 +7,7 @@ takes calls directly.
 
 **Service:** [time.tgabor.eu](https://time.tgabor.eu)  
 **Contact:** `info@tgabor.eu`  
-**Version:** 2.2.0
+**Version:** 2.2.1
 
 ---
 
@@ -188,7 +188,7 @@ password  = changeme
 | `allow` | the registrar | Who may call in: `any`, or a comma-separated list of IPv4 addresses / CIDR networks |
 | `sip_port` | 5060 | Local SIP port (UDP) |
 | `rtp_ports` | 10000-10099 | RTP media port range (UDP) |
-| `local_ip` | automatic | Local address for SIP and RTP (default: the one that routes to the registrar) |
+| `local_ip` | automatic | Local address for SIP and RTP (default: the one that routes to the registrar; followed if it changes, e.g. when the network comes up late at boot) |
 | `public_ip` | — | Address advertised in SIP and SDP behind NAT |
 | `max_calls` | 4 | Calls served at the same time (1–16) |
 | `dut1` | 0 | UT1 − UTC in tenths of a second (−9..9), from IERS Bulletin A |
@@ -349,7 +349,7 @@ All log file entries are timestamped in UTC:
 ```
 /var/log/actsd/registration
 ────────────────────────────────────────────────────────────
-[2026-10-25 07:55:00 UTC] actsd 2.2.0 starting: registrar=pbx.example.com username=actsd
+[2026-10-25 07:55:00 UTC] actsd 2.2.1 starting: registrar=pbx.example.com username=actsd
 [2026-10-25 07:55:00 UTC] Registered with pbx.example.com as actsd
 
 /var/log/actsd/connections

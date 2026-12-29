@@ -101,6 +101,12 @@ static struct {
     char    username[64];
     char    password[64];
     char    local_ip[64];           /* bound and advertised address */
+    int     auto_ip;                /* local_ip follows the routing table */
+    int     route;                  /* quality of local_ip, see local_ip_for() */
+    time_t  route_checked;
+    time_t  restart_at;             /* start_ua() failed: try again */
+    int     port;
+    int     do_register;
     char    public_ip[64];
     int     rtp_min, rtp_max;
     char    ua[64];
@@ -132,6 +138,48 @@ static void slog(const char *fmt, ...)
     H.log(msg);
 }
 
+/* Seconds for our timers: at boot NTP may step the wall clock, back by an
+   hour or more, and a retry must not wait for it to catch up */
+static time_t mono(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec;
+}
+
+/*
+ * The same for Sofia's timers.  They run on the wall clock: when that is
+ * set back they all stop until it has caught up, the registration is
+ * not refreshed and expires unnoticed.  _su_time is Sofia's hook to
+ * replace its clock (in 1.12 and 1.13; su_set_time_func is 1.13 only).
+ * Seconds count from 1900 as Sofia expects, steadily from the start.
+ */
+extern void (*_su_time)(su_time_t *tv);
+static struct timespec clock_base;      /* wall clock - monotonic at start */
+
+static void steady_time(su_time_t *tv)
+{
+    struct timespec m;
+    clock_gettime(CLOCK_MONOTONIC, &m);
+    long ns = clock_base.tv_nsec + m.tv_nsec;
+    tv->tv_sec  = clock_base.tv_sec + m.tv_sec + ns / 1000000000L + 2208988800UL;
+    tv->tv_usec = ns % 1000000000L / 1000;
+}
+
+static void use_steady_time(void)
+{
+    struct timespec r, m;
+    clock_gettime(CLOCK_MONOTONIC, &m);
+    clock_gettime(CLOCK_REALTIME, &r);
+    clock_base.tv_sec  = r.tv_sec - m.tv_sec;
+    clock_base.tv_nsec = r.tv_nsec - m.tv_nsec;
+    if (clock_base.tv_nsec < 0) {
+        clock_base.tv_sec--;
+        clock_base.tv_nsec += 1000000000L;
+    }
+    _su_time = steady_time;
+}
+
 static int resolve_ipv4(const char *host, struct in_addr *out)
 {
     struct addrinfo hints, *ai;
@@ -143,24 +191,47 @@ static int resolve_ipv4(const char *host, struct in_addr *out)
     return 0;
 }
 
-/* Local address used to reach a peer, from the routing table */
-static void local_ip_for(const char *peer, char *out, size_t len)
+/* Local address used to reach an IPv4 address, from the routing table */
+static int route_source(struct in_addr peer, char *out, size_t len)
 {
     struct sockaddr_in r, l;
     socklen_t ll = sizeof(l);
-    int fd;
+    int rc = -1;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
 
-    snprintf(out, len, "127.0.0.1");
+    if (fd < 0) return -1;
     memset(&r, 0, sizeof(r));
     r.sin_family = AF_INET;
     r.sin_port   = htons(9);
-    if (!peer || resolve_ipv4(peer, &r.sin_addr) < 0)
-        inet_pton(AF_INET, "192.0.2.1", &r.sin_addr);  /* default route */
-    fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd >= 0 && connect(fd, (struct sockaddr *)&r, sizeof(r)) == 0 &&
-        getsockname(fd, (struct sockaddr *)&l, &ll) == 0)
-        inet_ntop(AF_INET, &l.sin_addr, out, len);
-    if (fd >= 0) close(fd);
+    r.sin_addr   = peer;
+    if (connect(fd, (struct sockaddr *)&r, sizeof(r)) == 0 &&
+        getsockname(fd, (struct sockaddr *)&l, &ll) == 0 &&
+        inet_ntop(AF_INET, &l.sin_addr, out, len))
+        rc = 0;
+    close(fd);
+    return rc;
+}
+
+/*
+ * Local address used to reach a peer (NULL: the default route).
+ * Returns ROUTE_OK; ROUTE_GUESS if the peer does not resolve and this is
+ * the address of the default route; ROUTE_NONE if there is no route (the
+ * network is not up), with 127.0.0.1 in out.
+ */
+enum { ROUTE_OK, ROUTE_GUESS, ROUTE_NONE };
+
+static int local_ip_for(const char *peer, char *out, size_t len)
+{
+    struct in_addr a;
+
+    if (peer && resolve_ipv4(peer, &a) == 0) {
+        if (route_source(a, out, len) == 0) return ROUTE_OK;
+    } else {
+        inet_pton(AF_INET, "192.0.2.1", &a);
+        if (route_source(a, out, len) == 0) return peer ? ROUTE_GUESS : ROUTE_OK;
+    }
+    snprintf(out, len, "127.0.0.1");
+    return ROUTE_NONE;
 }
 
 /* Printable ASCII only, for caller ID that ends up in logs */
@@ -190,7 +261,7 @@ static int allow_registrar_addresses(void)
     struct addrinfo hints, *res, *ai;
     int added = 0;
 
-    S.last_resolve = time(NULL);
+    S.last_resolve = mono();
     memset(&hints, 0, sizeof(hints));
     hints.ai_family   = AF_INET;
     hints.ai_socktype = SOCK_DGRAM;
@@ -569,7 +640,7 @@ static void on_invite(nua_handle_t *nh, sip_call_t *c, sip_t const *sip)
      * event loop, but in this state no call can be active.
      */
     if (have_src && !source_allowed(src) && S.allow_registrar && S.nallow == 0 &&
-        time(NULL) - S.last_resolve >= 10) {
+        mono() - S.last_resolve >= 10) {
         int n = allow_registrar_addresses();
         if (n > 0)
             slog("Registrar %s resolved (%d address%s) - accepting its calls",
@@ -578,8 +649,8 @@ static void on_invite(nua_handle_t *nh, sip_call_t *c, sip_t const *sip)
 
     if (!have_src || !source_allowed(src)) {
         static time_t last;
-        if (time(NULL) != last) {
-            last = time(NULL);
+        if (mono() != last) {
+            last = mono();
             slog("Rejected a call from an unauthorised source (403)");
             if (H.on_rejected) H.on_rejected(src_txt, 403, "unauthorised source");
         }
@@ -630,8 +701,10 @@ static void on_event(nua_event_t event, int status, char const *phrase,
                      nua_t *n, void *magic, nua_handle_t *nh, sip_call_t *c,
                      sip_t const *sip, tagi_t tags[])
 {
-    (void)n; (void)magic;
+    (void)magic;
     char why[96];
+
+    if (n != nua) return;                       /* a stack we left behind */
 
     switch (event) {
         case nua_r_register:
@@ -654,7 +727,7 @@ static void on_event(nua_event_t event, int status, char const *phrase,
                  */
                 S.reg_backoff  = S.reg_backoff ? S.reg_backoff * 2 : 10;
                 if (S.reg_backoff > 300) S.reg_backoff = 300;
-                S.reg_retry_at = time(NULL) + S.reg_backoff;
+                S.reg_retry_at = mono() + S.reg_backoff;
                 if (S.registered != 0)
                     slog("ERROR: registration with %s failed: %d %s",
                          S.registrar_host, status, phrase);
@@ -719,12 +792,110 @@ static void on_event(nua_event_t event, int status, char const *phrase,
 }
 
 /* ------------------------------------------------------------------ */
+/*  The SIP stack on one local address                                  */
+/* ------------------------------------------------------------------ */
+static void send_register(void)
+{
+    S.reg_retry_at   = 0;
+    S.reg_auth_tries = 0;
+    nua_register(reg_nh, NUTAG_REGISTRAR(S.proxy), SIPTAG_EXPIRES_STR("300"), TAG_END());
+}
+
+/*
+ * Bind S.local_ip and register.  One address: with a wildcard Sofia
+ * opens a socket per interface and may send from the wrong one on a
+ * multi-homed host, so S.local_ip is the address that routes to the
+ * registrar (or the default route) unless one is configured.  Behind
+ * NAT, advertise public_ip.
+ */
+static int start_ua(void)
+{
+    char url[160];
+
+    if (S.public_ip[0])
+        snprintf(url, sizeof(url), "sip:%s:%d;maddr=%s;transport=udp",
+                 S.public_ip, S.port, S.local_ip);
+    else
+        snprintf(url, sizeof(url), "sip:%s:%d;transport=udp", S.local_ip, S.port);
+
+    S.shutting_down = S.shutdown_done = 0;
+    nua = nua_create(root, on_event, NULL,
+                     NUTAG_URL(url),
+                     TAG_IF(S.registrar_host[0], NUTAG_PROXY(S.proxy)),
+                     TAG_IF(S.username[0], NUTAG_M_USERNAME(S.username)),
+                     SIPTAG_USER_AGENT_STR(S.ua),
+                     NUTAG_MEDIA_ENABLE(0),     /* SDP is handled here */
+                     NUTAG_AUTOANSWER(0),
+                     NUTAG_AUTOACK(1),
+                     NUTAG_ALLOW("INVITE, ACK, BYE, CANCEL, OPTIONS, UPDATE, INFO"),
+                     TAG_END());
+    if (!nua) {
+        slog("ERROR: cannot listen on SIP %s:%d/udp", S.local_ip, S.port);
+        return -1;
+    }
+
+    if (S.do_register && S.registrar_host[0] && S.username[0]) {
+        char aor[384];
+        snprintf(aor, sizeof(aor), "sip:%s@%s", S.username, S.registrar_host);
+        reg_nh = nua_handle(nua, NULL, SIPTAG_TO_STR(aor), SIPTAG_FROM_STR(aor), TAG_END());
+        send_register();
+    }
+    return 0;
+}
+
+static void stop_ua(void)
+{
+    if (!nua) return;
+    /* nua_shutdown waits for open transactions (BYE, unREGISTER) */
+    S.shutting_down = 1;
+    S.reg_retry_at  = 0;
+    nua_shutdown(nua);
+    for (int i = 0; i < 200 && !S.shutdown_done; i++) su_root_step(root, 20);
+    nua_destroy(nua);
+    nua    = NULL;
+    reg_nh = NULL;
+}
+
+static int in_call(void)
+{
+    for (int i = 0; i < SIP_MAX_CALLS; i++)
+        if (calls[i].used) return 1;
+    return 0;
+}
+
+/*
+ * Follow the local address.  At boot the daemon may start before the
+ * network is up (or before DNS works), and the address may change later:
+ * the SIP socket would stay on an address, e.g. 127.0.0.1, from which
+ * nothing reaches the registrar, however often we retry.  When the
+ * address that routes to it is another one, start the stack again there.
+ * Not during calls: they would be cut off.
+ */
+static void follow_local_ip(void)
+{
+    char ip[64];
+
+    if (!S.auto_ip || in_call()) return;
+
+    int route = local_ip_for(S.registrar_host[0] ? S.registrar_host : NULL, ip, sizeof(ip));
+    S.route_checked = mono();
+    /* no better than what we have: a DNS or network failure */
+    if (route == ROUTE_NONE || (route == ROUTE_GUESS && S.route == ROUTE_OK)) return;
+    S.route = route;
+    if (!strcmp(ip, S.local_ip)) return;
+
+    slog("Local address is now %s (was %s) - restarting SIP on it", ip, S.local_ip);
+    stop_ua();
+    snprintf(S.local_ip, sizeof(S.local_ip), "%s", ip);
+    S.reg_backoff = 0;
+    if (start_ua() < 0) S.restart_at = mono() + 5;
+}
+
+/* ------------------------------------------------------------------ */
 /*  Public API                                                          */
 /* ------------------------------------------------------------------ */
 int sip_init(const sip_config_t *cfg, const sip_handlers_t *h)
 {
-    char url[160], proxy[300];
-
     memset(&S, 0, sizeof(S));
     S.registered = -1;
     H = *h;
@@ -755,6 +926,7 @@ int sip_init(const sip_config_t *cfg, const sip_handlers_t *h)
                  "until it resolves", S.registrar_host);
     }
 
+    use_steady_time();
     su_init();
     su_log_set_level(NULL, 1);          /* Sofia's own messages: errors only */
     root = su_root_create(NULL);
@@ -763,47 +935,25 @@ int sip_init(const sip_config_t *cfg, const sip_handlers_t *h)
         return -1;
     }
 
-    /*
-     * Bind one address.  With a wildcard Sofia opens a socket per
-     * interface and may send from the wrong one on a multi-homed host,
-     * so use the address that routes to the registrar (or the default
-     * route) unless one is configured.  Behind NAT, advertise public_ip.
-     */
-    if (cfg->local_ip && cfg->local_ip[0])
-        snprintf(S.local_ip, sizeof(S.local_ip), "%s", cfg->local_ip);
-    else
-        local_ip_for(S.registrar_host[0] ? S.registrar_host : NULL,
-                     S.local_ip, sizeof(S.local_ip));
-    if (S.public_ip[0])
-        snprintf(url, sizeof(url), "sip:%s:%d;maddr=%s;transport=udp",
-                 S.public_ip, cfg->port, S.local_ip);
-    else
-        snprintf(url, sizeof(url), "sip:%s:%d;transport=udp", S.local_ip, cfg->port);
-    snprintf(proxy, sizeof(proxy), "sip:%s:%d", S.registrar_host, S.registrar_port);
-    snprintf(S.proxy, sizeof(S.proxy), "%s", proxy);
+    S.port        = cfg->port;
+    S.do_register = cfg->do_register;
+    snprintf(S.proxy, sizeof(S.proxy), "sip:%s:%d", S.registrar_host, S.registrar_port);
 
-    nua = nua_create(root, on_event, NULL,
-                     NUTAG_URL(url),
-                     TAG_IF(S.registrar_host[0], NUTAG_PROXY(proxy)),
-                     TAG_IF(S.username[0], NUTAG_M_USERNAME(S.username)),
-                     SIPTAG_USER_AGENT_STR(S.ua),
-                     NUTAG_MEDIA_ENABLE(0),     /* SDP is handled here */
-                     NUTAG_AUTOANSWER(0),
-                     NUTAG_AUTOACK(1),
-                     NUTAG_ALLOW("INVITE, ACK, BYE, CANCEL, OPTIONS, UPDATE, INFO"),
-                     TAG_END());
-    if (!nua) {
-        slog("ERROR: cannot listen on SIP %s:%d/udp", S.local_ip, cfg->port);
+    if (cfg->local_ip && cfg->local_ip[0]) {
+        snprintf(S.local_ip, sizeof(S.local_ip), "%s", cfg->local_ip);
+    } else {
+        S.auto_ip       = 1;
+        S.route         = local_ip_for(S.registrar_host[0] ? S.registrar_host : NULL,
+                                       S.local_ip, sizeof(S.local_ip));
+        S.route_checked = mono();
+        if (S.route == ROUTE_NONE)
+            slog("WARN: the network is not up - waiting for it");
+    }
+
+    if (start_ua() < 0) {
         su_root_destroy(root);
         root = NULL;
         return -1;
-    }
-
-    if (cfg->do_register && S.registrar_host[0] && S.username[0]) {
-        char aor[384];
-        snprintf(aor, sizeof(aor), "sip:%s@%s", S.username, S.registrar_host);
-        reg_nh = nua_handle(nua, NULL, SIPTAG_TO_STR(aor), SIPTAG_FROM_STR(aor), TAG_END());
-        nua_register(reg_nh, NUTAG_REGISTRAR(proxy), SIPTAG_EXPIRES_STR("300"), TAG_END());
     }
     return 0;
 }
@@ -812,10 +962,18 @@ void sip_poll(int timeout_ms)
 {
     su_root_step(root, timeout_ms);
 
-    if (reg_nh && S.reg_retry_at && time(NULL) >= S.reg_retry_at) {
-        S.reg_retry_at   = 0;
-        S.reg_auth_tries = 0;
-        nua_register(reg_nh, NUTAG_REGISTRAR(S.proxy), SIPTAG_EXPIRES_STR("300"), TAG_END());
+    time_t now = mono();
+    if (!nua && S.restart_at && now >= S.restart_at) {
+        S.restart_at = start_ua() < 0 ? now + 5 : 0;
+    } else if (reg_nh && S.reg_retry_at && now >= S.reg_retry_at) {
+        follow_local_ip();
+        if (reg_nh && S.reg_retry_at) send_register();
+    } else if (S.auto_ip) {
+        /* no network or DNS yet; or nothing to register, so that no
+           failed registration would tell us about a new address */
+        int every = S.route != ROUTE_OK ? 5 : reg_nh ? 0 : 60;
+        if (every && now - S.route_checked >= every)
+            follow_local_ip();
     }
 }
 
@@ -832,6 +990,9 @@ void sip_rx_time(const sip_call_t *c, struct timespec *ts)
 sip_call_t *sip_dial(const char *target)
 {
     char to[384], from[384];
+
+    follow_local_ip();
+    if (!nua && start_ua() < 0) return NULL;
 
     /* "user" goes to the registrar; anything with '@' is a full URI */
     if (strchr(target, '@'))
@@ -883,7 +1044,7 @@ void *sip_get_user(const sip_call_t *c)      { return c->user; }
 
 void sip_shutdown(void)
 {
-    if (!nua) return;
+    if (!root) return;
     S.shutting_down = 1;
     S.reg_retry_at  = 0;
     for (int i = 0; i < SIP_MAX_CALLS; i++)
@@ -893,13 +1054,7 @@ void sip_shutdown(void)
         nua_unregister(reg_nh, TAG_END());
         for (int i = 0; i < 25; i++) su_root_step(root, 20);
     }
-    /* nua_shutdown waits for open transactions (BYE, unREGISTER) */
-    nua_shutdown(nua);
-    for (int i = 0; i < 200 && !S.shutdown_done; i++) su_root_step(root, 20);
-    nua_destroy(nua);
-    nua = NULL;
-    reg_nh = NULL;
-    S.reg_retry_at = 0;
+    stop_ua();
     su_root_destroy(root);
     root = NULL;
     su_deinit();

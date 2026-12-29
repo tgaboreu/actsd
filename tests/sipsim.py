@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # sipsim.py - minimal SIP peers for the tests (Python standard library only)
 #
-#   sipsim.py registrar PORT CONTROL_FILE
-#       Answers REGISTER and OPTIONS on 127.0.0.1:PORT.  CONTROL_FILE
+#   sipsim.py registrar PORT CONTROL_FILE [ADDRESS]
+#       Answers REGISTER and OPTIONS on ADDRESS (127.0.0.1).  CONTROL_FILE
 #       holds the answer to REGISTER: "200" (with Expires: 10), "503",
 #       or "drop" (no answer).  Prints one line per REGISTER.
 #
@@ -56,9 +56,9 @@ def response(start, headers, code, phrase, extra=()):
     return "\r\n".join(out).encode()
 
 
-def registrar(port, control):
+def registrar(port, control, address="127.0.0.1"):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("127.0.0.1", port))
+    s.bind((address, port))
     print("registrar listening on %d" % port, flush=True)
     while True:
         data, peer = s.recvfrom(65535)
@@ -155,7 +155,7 @@ def call(target, seconds, out, local_port=5380):
 
 if __name__ == "__main__":
     if len(sys.argv) >= 4 and sys.argv[1] == "registrar":
-        registrar(int(sys.argv[2]), sys.argv[3])
+        registrar(int(sys.argv[2]), *sys.argv[3:5])
     elif len(sys.argv) >= 5 and sys.argv[1] == "call":
         call(sys.argv[2], float(sys.argv[3]), sys.argv[4],
              int(sys.argv[5]) if len(sys.argv) > 5 else 5380)

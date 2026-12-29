@@ -36,11 +36,12 @@ jobs:
           for f in sip.c sip.h sdnotify.h tests/sipsim.py; do
             cmp actsd/$f actsc/$f && cmp actsd/$f utbd/$f
           done
+          cmp actsd/tests/boot_test.sh utbd/tests/boot_test.sh
 
       - name: Install dependencies
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends pkg-config libspandsp-dev libsofia-sip-ua-dev
+          sudo apt-get install -y -q --no-install-recommends pkg-config libspandsp-dev libsofia-sip-ua-dev faketime
 
       - name: Build actsd and actsc (warnings are errors)
         run: |
@@ -53,7 +54,7 @@ jobs:
       - name: End-to-end call tests
         run: |
           sudo install -d -o "$USER" /var/log/actsd /var/log/actsc
-          CALL_TEST_HOSTS=1 make -C actsd check ACTSC=../actsc/actsc
+          CALL_TEST_HOSTS=1 BOOT_TEST=1 make -C actsd check ACTSC=../actsc/actsc
 
       # The installed unit: hardening, Type=notify + watchdog, status, syslog
       - name: Installed systemd service
