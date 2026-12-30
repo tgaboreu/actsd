@@ -14,29 +14,47 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           path: actsd
           persist-credentials: false
 
-      # The sibling repositories at the same branch if it exists, else main
-      - name: Check out actsc and utbd
-        run: |
-          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
-          for repo in actsc utbd; do
-            git clone -q --depth 1 --branch "$branch" "https://github.com/tgaboreu/$repo.git" "$repo" 2>/dev/null ||
-              git clone -q --depth 1 "https://github.com/tgaboreu/$repo.git" "$repo"
-            echo "$repo: $(git -C "$repo" rev-parse --abbrev-ref HEAD) $(git -C "$repo" rev-parse --short HEAD)"
-          done
-
+      # The sibling repositories at the same branch if it exists, else main.
+      # The three are pushed one after another, so a difference may only mean
+      # that a sibling is not pushed yet: fetch and compare for 5 minutes.
       - name: Shared files are identical in actsd, actsc and utbd
         run: |
-          for f in sip.c sip.h sdnotify.h tests/sipsim.py; do
-            cmp actsd/$f actsc/$f && cmp actsd/$f utbd/$f
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          get_siblings() {
+            for repo in actsc utbd; do
+              rm -rf "$repo"
+              git clone -q --depth 1 --branch "$branch" "https://github.com/tgaboreu/$repo.git" "$repo" 2>/dev/null ||
+                git clone -q --depth 1 "https://github.com/tgaboreu/$repo.git" "$repo"
+              echo "$repo: $(git -C "$repo" rev-parse --abbrev-ref HEAD) $(git -C "$repo" rev-parse --short HEAD)"
+            done
+          }
+          compare() {
+            rc=0
+            for f in sip.c sip.h sdnotify.h tests/sipsim.py; do
+              for repo in actsc utbd; do
+                cmp "actsd/$f" "$repo/$f" || rc=1
+              done
+            done
+            cmp actsd/tests/boot_test.sh utbd/tests/boot_test.sh || rc=1
+            return "$rc"
+          }
+          for try in $(seq 11); do
+            if [ "$try" -gt 1 ]; then
+              echo "Trying again in 30 s"
+              sleep 30
+            fi
+            get_siblings
+            if compare; then exit 0; fi
           done
-          cmp actsd/tests/boot_test.sh utbd/tests/boot_test.sh
+          echo "::error::The shared files still differ after 5 minutes"
+          exit 1
 
       - name: Install dependencies
         run: |
